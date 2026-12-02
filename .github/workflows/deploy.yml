@@ -1,0 +1,49 @@
+name: Deploy SmashHub
+on:
+  workflow_dispatch:
+    inputs:
+      service:
+        description: Service to update
+        type: choice
+        options: [backend, frontend]
+        required: true
+      commit:
+        description: Full commit SHA of the published image
+        type: string
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: smashhub-production
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy and verify
+        env:
+          SERVICE: ${{ inputs.service }}
+          COMMIT: ${{ inputs.commit }}
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          SSH_HOST_KEYS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          VPS_HOST: ${{ vars.VPS_HOST }}
+          VPS_USER: ${{ vars.VPS_USER }}
+        run: |
+          [[ "$COMMIT" =~ ^[a-f0-9]{40}$ ]]
+          case "$SERVICE" in
+            backend) repository="ghcr.io/${GITHUB_REPOSITORY,,}-backend" ;;
+            frontend) repository="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/complete-smashhub-e-commerce-platform-frontend" ;;
+            *) exit 1 ;;
+          esac
+          : "${SSH_KEY:?Missing VPS_SSH_KEY}" "${SSH_HOST_KEYS:?Missing VPS_KNOWN_HOSTS}"
+          : "${VPS_HOST:?Missing VPS_HOST}" "${VPS_USER:?Missing VPS_USER}"
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -f "$ssh_dir/key" "$ssh_dir/known_hosts"; rmdir "$ssh_dir"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$SSH_HOST_KEYS" > "$ssh_dir/known_hosts"
+          ssh -T -i "$ssh_dir/key" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" \
+            "$VPS_USER@$VPS_HOST" "bash -s -- $SERVICE $repository:$COMMIT" < scripts/deploy-vps.sh
