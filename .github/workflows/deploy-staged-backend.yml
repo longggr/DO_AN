@@ -1,0 +1,43 @@
+name: Deploy staged backend
+on:
+  workflow_dispatch:
+    inputs:
+      image_id:
+        description: SHA-256 image ID without the sha256 prefix
+        required: true
+        type: string
+      archive_sha256:
+        description: SHA-256 of the image archive staged on the VPS
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: smashhub-production
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    environment: production
+    steps:
+      - name: Verify and deploy the staged backend
+        env:
+          IMAGE_ID: ${{ inputs.image_id }}
+          ARCHIVE_SHA256: ${{ inputs.archive_sha256 }}
+          SSH_HOST: ${{ secrets.STAGED_BACKEND_HOST }}
+          SSH_KEY: ${{ secrets.STAGED_BACKEND_SSH_KEY }}
+          SSH_HOST_KEYS: ${{ secrets.STAGED_BACKEND_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          [[ "$IMAGE_ID" =~ ^[a-f0-9]{64}$ && "$ARCHIVE_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          : "${SSH_HOST:?}" "${SSH_KEY:?}" "${SSH_HOST_KEYS:?}"
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$SSH_HOST_KEYS" > "$ssh_dir/known_hosts"
+          ssh -nT -i "$ssh_dir/key" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" \
+            -o ConnectTimeout=15 "root@$SSH_HOST" "deploy-staged-backend $IMAGE_ID $ARCHIVE_SHA256"
+
